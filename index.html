@@ -6,7 +6,7 @@
 <title>Localizare NR_INVENTAR</title>
 <style>
   body { font-family: Segoe UI, Arial, sans-serif; margin: 0; background: #f4f6f8; color: #222; }
-  .box { max-width: 640px; margin: 60px auto; background: #fff; border-radius: 8px;
+  .box { max-width: 680px; margin: 60px auto; background: #fff; border-radius: 8px;
          box-shadow: 0 2px 10px rgba(0,0,0,.12); padding: 28px 32px; }
   h1 { font-size: 20px; margin: 0 0 16px; color: #0b5394; }
   #status { font-size: 15px; line-height: 1.5; }
@@ -15,6 +15,7 @@
   a.btn { display: inline-block; margin-top: 16px; padding: 8px 16px; background: #0b5394;
           color: #fff; text-decoration: none; border-radius: 4px; }
   code { word-break: break-all; font-size: 12px; }
+  ul { font-size: 13px; padding-left: 18px; }
 </style>
 </head>
 <body>
@@ -24,19 +25,35 @@
 </div>
 
 <script>
+/* =====================================================================
+   CONFIGURARE
+   ===================================================================== */
 var CONFIG = {
+  // Tabela în care ERP scrie numărul de inventar
   TABLE_URL: "https://gis.acilfov.ro/servergis/rest/services/NR_INVENTAR_ERP/FeatureServer/1",
   FIELD: "NR_INVENTAR",
+
+  // Câmp opțional cu utilizatorul ERP ("" dacă nu există). Se folosește cu ?user=NUME
   USER_FIELD: "",
-  APP_URL: "https://gis.acilfov.ro/portal/apps/webappviewer/index.html?id=a441a69efc884317a6057927b73ee49a",
+
+  // Portalul și aplicația Web AppBuilder
   PORTAL_URL: "https://gis.acilfov.ro/portal",
+  APP_ITEM_ID: "a441a69efc884317a6057927b73ee49a",
+
+  // Opțional: lista fixă de straturi în care se caută (în ordine).
+  // Dacă rămâne goală, lista se citește automat din harta aplicației.
+  // Exemplu: [{ name: "CaminApa", url: "https://.../MapServer/3" }, ...]
+  LAYERS: [],
+
+  // App ID OAuth (opțional, doar dacă harta/straturile cer autentificare)
   OAUTH_APP_ID: ""
 };
+/* ===================================================================== */
 
+var APP_URL = CONFIG.PORTAL_URL + "/apps/webappviewer/index.html?id=" + CONFIG.APP_ITEM_ID;
 var params = new URLSearchParams(window.location.search);
-var tableUrl = params.get("tabel") || CONFIG.TABLE_URL;
-var user     = params.get("user") || "";
-var debug    = params.get("debug") === "1";
+var user  = params.get("user") || "";
+var debug = params.get("debug") === "1";
 
 function show(html, isErr) {
   var s = document.getElementById("status");
@@ -48,6 +65,7 @@ function esc(t) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
   });
 }
+function sqlStr(v) { return "'" + String(v).replace(/'/g, "''") + "'"; }
 </script>
 
 <script src="https://js.arcgis.com/4.30/"></script>
@@ -64,51 +82,126 @@ require([
     })]);
   }
 
-  var where = "1=1";
-  if (CONFIG.USER_FIELD && user) {
-    where = CONFIG.USER_FIELD + " = '" + user.replace(/'/g, "''") + "'";
+  function getJson(url, query) {
+    query = query || {};
+    query.f = "json";
+    return esriRequest(url, { query: query, responseType: "json" }).then(function (r) {
+      var d = r.data || {};
+      if (d.error) throw new Error(d.error.message || "Eroare server");
+      return d;
+    });
   }
 
-  esriRequest(tableUrl.replace(/\/+$/, "") + "/query", {
-    query: {
-      where: where,
-      outFields: CONFIG.FIELD,
-      orderByFields: "OBJECTID DESC",
-      resultRecordCount: 1,
-      returnGeometry: false,
-      f: "json"
-    },
-    responseType: "json"
-  }).then(function (resp) {
-    var data = resp.data || {};
-    if (data.error) throw new Error(data.error.message || "Eroare server");
-    var feats = data.features || [];
-    if (!feats.length) throw new Error("Tabela nu conține niciun rând.");
+  /* 1. Citește valoarea din tabelă */
+  function readValue() {
+    var where = "1=1";
+    if (CONFIG.USER_FIELD && user) where = CONFIG.USER_FIELD + " = " + sqlStr(user);
+    return getJson(CONFIG.TABLE_URL.replace(/\/+$/, "") + "/query", {
+      where: where, outFields: CONFIG.FIELD, orderByFields: "OBJECTID DESC",
+      resultRecordCount: 1, returnGeometry: false
+    }).then(function (d) {
+      var feats = d.features || [];
+      if (!feats.length) throw new Error("Tabela nu conține niciun rând.");
+      var a = feats[0].attributes || {};
+      var k = Object.keys(a).filter(function (x) { return x.toUpperCase() === CONFIG.FIELD.toUpperCase(); })[0];
+      var v = k ? a[k] : null;
+      if (v === null || v === undefined || String(v).trim() === "") throw new Error("Câmpul " + CONFIG.FIELD + " este gol.");
+      return String(v).trim();
+    });
+  }
 
-    var attrs = feats[0].attributes || {};
-    var key = Object.keys(attrs).filter(function (k) {
-      return k.toUpperCase() === CONFIG.FIELD.toUpperCase();
-    })[0];
-    var value = key ? attrs[key] : null;
-    if (value === null || value === undefined || String(value).trim() === "") {
-      throw new Error("Câmpul " + CONFIG.FIELD + " este gol.");
+  /* 2. Lista straturilor din harta aplicației */
+  function getLayers() {
+    if (CONFIG.LAYERS && CONFIG.LAYERS.length) return Promise.resolve(CONFIG.LAYERS);
+    var sharing = CONFIG.PORTAL_URL + "/sharing/rest/content/items/";
+    return getJson(sharing + CONFIG.APP_ITEM_ID + "/data").then(function (app) {
+      var webmapId = app.map && app.map.itemId;
+      if (!webmapId) throw new Error("Nu am găsit harta web a aplicației.");
+      return getJson(sharing + webmapId + "/data");
+    }).then(function (wm) {
+      var ops = [];
+      (function walk(list) {
+        (list || []).forEach(function (l) {
+          if (l.layerType === "GroupLayer" || (l.layers && !l.url)) walk(l.layers);
+          else if (l.url) ops.push(l);
+        });
+      })(wm.operationalLayers);
+
+      return Promise.all(ops.map(function (op) {
+        var url = op.url.replace(/\/+$/, "");
+        if (/\/(MapServer|FeatureServer)\/\d+$/i.test(url)) {
+          return [{ name: op.title, url: url }];
+        }
+        if (/\/(MapServer|FeatureServer)$/i.test(url)) {
+          // serviciu întreg: citim substraturile
+          var titles = {};
+          (op.layers || []).forEach(function (s) { if (s.title) titles[s.id] = s.title; });
+          return getJson(url).then(function (svc) {
+            return (svc.layers || []).filter(function (s) {
+              return !(s.subLayerIds && s.subLayerIds.length);   // fără grupuri
+            }).map(function (s) {
+              return { name: titles[s.id] || s.name, url: url + "/" + s.id };
+            });
+          }).catch(function () { return []; });
+        }
+        return [];
+      })).then(function (arr) { return [].concat.apply([], arr); });
+    });
+  }
+
+  /* 3. Caută valoarea în fiecare strat */
+  function findLayer(layers, value) {
+    var where = CONFIG.FIELD + " = " + sqlStr(value);
+    return Promise.all(layers.map(function (l) {
+      return getJson(l.url + "/query", { where: where, returnCountOnly: true })
+        .then(function (d) { return d.count || 0; })
+        .catch(function () { return 0; });   // strat fără câmpul NR_INVENTAR
+    })).then(function (counts) {
+      for (var i = 0; i < layers.length; i++) if (counts[i] > 0) return { layer: layers[i], counts: counts };
+      return { layer: null, counts: counts };
+    });
+  }
+
+  var value;
+  readValue().then(function (v) {
+    value = v;
+    show("Valoare citită: <span class='val'>" + esc(value) + "</span><br>Se caută obiectul în straturi…");
+    return getLayers();
+  }).then(function (layers) {
+    return findLayer(layers, value).then(function (res) { res.layers = layers; return res; });
+  }).then(function (res) {
+    var target, info;
+    if (res.layer) {
+      target = APP_URL + "&query=" + encodeURIComponent(res.layer.name + "," + CONFIG.FIELD + "=" + sqlStr(value));
+      info = "Găsit în stratul <b>" + esc(res.layer.name) + "</b>.";
+    } else {
+      target = APP_URL + "&find=" + encodeURIComponent(value);
+      info = "<span class='err'>Obiectul nu a fost găsit automat în niciun strat; se folosește căutarea (find).</span>";
     }
-    value = String(value).trim();
-
-    var target = CONFIG.APP_URL + (CONFIG.APP_URL.indexOf("?") >= 0 ? "&" : "?") +
-                 "find=" + encodeURIComponent(value);
 
     if (debug) {
-      show("Valoare citită: <span class='val'>" + esc(value) + "</span><br><br>" +
-           "URL generat:<br><code>" + esc(target) + "</code><br>" +
-           "<a class='btn' href='" + esc(target) + "'>Deschide harta</a>");
+      var list = res.layers.map(function (l, i) {
+        return "<li>" + esc(l.name) + " — " + res.counts[i] + "</li>";
+      }).join("");
+      show("Valoare citită: <span class='val'>" + esc(value) + "</span><br>" + info +
+           "<br><br>URL generat:<br><code>" + esc(target) + "</code><br>" +
+           "<a class='btn' href='" + esc(target) + "'>Deschide harta</a>" +
+           "<br><br>Straturi verificate (strat — nr. obiecte găsite):<ul>" + list + "</ul>");
     } else {
-      show("Valoare citită: <span class='val'>" + esc(value) + "</span><br>Se deschide harta…");
+      show("Valoare citită: <span class='val'>" + esc(value) + "</span><br>" + info + "<br>Se deschide harta…");
       window.location.replace(target);
     }
   }).catch(function (err) {
-    show("Nu s-a putut citi tabela NR_INVENTAR.<br><br>" + esc(err && err.message ? err.message : err) +
-         "<br><br><small>URL tabelă: <code>" + esc(tableUrl) + "</code></small>", true);
+    var msg = esc(err && err.message ? err.message : err);
+    if (value) {
+      // dacă lista straturilor nu poate fi citită, cădem pe find=
+      var fb = APP_URL + "&find=" + encodeURIComponent(value);
+      show("Nu s-au putut verifica straturile (" + msg + ").<br>" +
+           "<a class='btn' href='" + esc(fb) + "'>Deschide harta cu căutare</a>", true);
+      if (!debug) window.location.replace(fb);
+    } else {
+      show("Nu s-a putut citi tabela NR_INVENTAR.<br><br>" + msg, true);
+    }
   });
 });
 </script>
