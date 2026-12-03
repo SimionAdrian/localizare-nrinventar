@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Localizare NR_INVENTAR</title>
+<style>
+  body { font-family: Segoe UI, Arial, sans-serif; margin: 0; background: #f4f6f8; color: #222; }
+  .box { max-width: 640px; margin: 60px auto; background: #fff; border-radius: 8px;
+         box-shadow: 0 2px 10px rgba(0,0,0,.12); padding: 28px 32px; }
+  h1 { font-size: 20px; margin: 0 0 16px; color: #0b5394; }
+  #status { font-size: 15px; line-height: 1.5; }
+  .val { font-family: Consolas, monospace; background: #eef3f8; padding: 2px 6px; border-radius: 4px; }
+  .err { color: #b00020; }
+  a.btn { display: inline-block; margin-top: 16px; padding: 8px 16px; background: #0b5394;
+          color: #fff; text-decoration: none; border-radius: 4px; }
+  code { word-break: break-all; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Localizare obiect de rețea după NR_INVENTAR</h1>
+  <div id="status">Se citește valoarea din tabela NR_INVENTAR…</div>
+</div>
+
+<script>
+var CONFIG = {
+  TABLE_URL: "https://gis.acilfov.ro/servergis/rest/services/NR_INVENTAR_ERP/FeatureServer/1",
+  FIELD: "NR_INVENTAR",
+  USER_FIELD: "",
+  APP_URL: "https://gis.acilfov.ro/portal/apps/webappviewer/index.html?id=a441a69efc884317a6057927b73ee49a",
+  PORTAL_URL: "https://gis.acilfov.ro/portal",
+  OAUTH_APP_ID: ""
+};
+
+var params = new URLSearchParams(window.location.search);
+var tableUrl = params.get("tabel") || CONFIG.TABLE_URL;
+var user     = params.get("user") || "";
+var debug    = params.get("debug") === "1";
+
+function show(html, isErr) {
+  var s = document.getElementById("status");
+  s.innerHTML = html;
+  s.className = isErr ? "err" : "";
+}
+function esc(t) {
+  return String(t).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+</script>
+
+<script src="https://js.arcgis.com/4.30/"></script>
+<script>
+require([
+  "esri/request",
+  "esri/identity/IdentityManager",
+  "esri/identity/OAuthInfo"
+], function (esriRequest, IdentityManager, OAuthInfo) {
+
+  if (CONFIG.OAUTH_APP_ID) {
+    IdentityManager.registerOAuthInfos([new OAuthInfo({
+      appId: CONFIG.OAUTH_APP_ID, portalUrl: CONFIG.PORTAL_URL, popup: false
+    })]);
+  }
+
+  var where = "1=1";
+  if (CONFIG.USER_FIELD && user) {
+    where = CONFIG.USER_FIELD + " = '" + user.replace(/'/g, "''") + "'";
+  }
+
+  esriRequest(tableUrl.replace(/\/+$/, "") + "/query", {
+    query: {
+      where: where,
+      outFields: CONFIG.FIELD,
+      orderByFields: "OBJECTID DESC",
+      resultRecordCount: 1,
+      returnGeometry: false,
+      f: "json"
+    },
+    responseType: "json"
+  }).then(function (resp) {
+    var data = resp.data || {};
+    if (data.error) throw new Error(data.error.message || "Eroare server");
+    var feats = data.features || [];
+    if (!feats.length) throw new Error("Tabela nu conține niciun rând.");
+
+    var attrs = feats[0].attributes || {};
+    var key = Object.keys(attrs).filter(function (k) {
+      return k.toUpperCase() === CONFIG.FIELD.toUpperCase();
+    })[0];
+    var value = key ? attrs[key] : null;
+    if (value === null || value === undefined || String(value).trim() === "") {
+      throw new Error("Câmpul " + CONFIG.FIELD + " este gol.");
+    }
+    value = String(value).trim();
+
+    var target = CONFIG.APP_URL + (CONFIG.APP_URL.indexOf("?") >= 0 ? "&" : "?") +
+                 "find=" + encodeURIComponent(value);
+
+    if (debug) {
+      show("Valoare citită: <span class='val'>" + esc(value) + "</span><br><br>" +
+           "URL generat:<br><code>" + esc(target) + "</code><br>" +
+           "<a class='btn' href='" + esc(target) + "'>Deschide harta</a>");
+    } else {
+      show("Valoare citită: <span class='val'>" + esc(value) + "</span><br>Se deschide harta…");
+      window.location.replace(target);
+    }
+  }).catch(function (err) {
+    show("Nu s-a putut citi tabela NR_INVENTAR.<br><br>" + esc(err && err.message ? err.message : err) +
+         "<br><br><small>URL tabelă: <code>" + esc(tableUrl) + "</code></small>", true);
+  });
+});
+</script>
+</body>
+</html>
